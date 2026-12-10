@@ -1,0 +1,7 @@
+.env
+*.env
+node_modules/
+.DS_Store
+# n8n data folders and exported credentials must never be committed
+.n8n/
+credentials*.json

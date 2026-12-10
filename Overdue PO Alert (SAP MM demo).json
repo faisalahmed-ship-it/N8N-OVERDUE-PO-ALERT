@@ -1,0 +1,194 @@
+{
+  "name": "Overdue PO Alert (SAP MM demo)",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "a6f94905-851a-48ed-8304-8464f7e9ad24",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        144
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "166427d9-8702-40fd-92a5-43a436e186a6",
+      "name": "Schedule Trigger (weekdays 07:00)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        336
+      ],
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Sample purchase orders (fictional). Delivery dates are relative to today,\n// so the demo always contains overdue and not-yet-due orders.\nconst day = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);\nconst rows = [\n  // po_number, vendor, material, ordered_qty, received_qty, net_price, delivery_date\n  [\"4500000101\", \"Nordtech Metallhandel GmbH\", \"Steel sheet 2mm\", 500, 0, 18.5, day(-21)],\n  [\"4500000102\", \"Nordtech Metallhandel GmbH\", \"Steel sheet 2mm\", 300, 300, 18.5, day(-30)],\n  [\"4500000103\", \"Spree Kunststoffe AG\", \"Housing front PP\", 2000, 800, 3.8, day(-9)],\n  [\"4500000104\", \"Hansa Elektronik GmbH\", \"Control board v3\", 400, 0, 24.5, day(-4)],\n  [\"4500000105\", \"Hansa Elektronik GmbH\", \"Relay 16A\", 1500, 1500, 2.1, day(-12)],\n  [\"4500000106\", \"Warszawa Motors Sp. z o.o.\", \"DC motor 12V 40W\", 250, 100, 18.5, day(-15)],\n  [\"4500000107\", \"Rhein Verpackungen KG\", \"Carton 600x400\", 3000, 0, 1.35, day(5)],\n  [\"4500000108\", \"Praha Fasteners s.r.o.\", \"Screw M6x20 (100)\", 5000, 5000, 3.1, day(-2)],\n  [\"4500000109\", \"Torino Componenti S.p.A.\", \"Heating coil 2000W\", 600, 0, 9.6, day(12)],\n  [\"4500000110\", \"Spree Kunststoffe AG\", \"Water tank 1.5L\", 900, 0, 4.9, day(-1)],\n  [\"4500000111\", \"Bavaria Gummi GmbH\", \"Door gasket 40cm\", 1200, 1200, 2.7, day(-6)],\n  [\"4500000112\", \"Rhein Verpackungen KG\", \"Pallet EUR\", 150, 40, 11.5, day(-7)],\n];\nreturn rows.map(([po_number, vendor, material, ordered_qty, received_qty, net_price, delivery_date]) => ({\n  json: { po_number, vendor, material, ordered_qty, received_qty, net_price, delivery_date },\n}));"
+      },
+      "id": "331bf87a-7112-4b55-ba9b-aa884fe2c40e",
+      "name": "Load sample POs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        256,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Keep only overdue purchase orders: delivery date in the past AND not fully received.\n// Numbers may arrive as text (for example from a CSV file), so convert them with Number().\nconst today = new Date(new Date().toISOString().slice(0, 10)); // today at 00:00 UTC\nconst out = [];\nfor (const item of $input.all()) {\n  const r = item.json;\n  const ordered = Number(r.ordered_qty);\n  const received = Number(r.received_qty);\n  const price = Number(r.net_price);\n  const due = new Date(r.delivery_date);\n  const openQty = Math.max(ordered - received, 0);\n  const daysLate = Math.floor((today - due) / 86400000);\n  if (!isNaN(due) && openQty > 0 && daysLate > 0) {\n    out.push({ json: { ...r, open_qty: openQty, open_value: Math.round(openQty * price * 100) / 100, days_late: daysLate } });\n  }\n}\nout.sort((a, b) => b.json.days_late - a.json.days_late);\n// Nothing overdue? Return a marker so the next node can still send a \"all good\" message.\nreturn out.length ? out : [{ json: { _none: true } }];"
+      },
+      "id": "a948fc86-d104-4d04-b1b1-f172f3beab9b",
+      "name": "Find overdue POs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        528,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Turn the overdue list into one alert message (subject + text), grouped by vendor.\nconst items = $input.all().map((i) => i.json);\nif (items.length === 1 && items[0]._none) {\n  return [{ json: { overdue_count: 0, total_open_value: 0, subject: \"Overdue PO check: all good\", message: \"No overdue purchase orders today.\" } }];\n}\nconst byVendor = {};\nfor (const r of items) {\n  const v = (byVendor[r.vendor] = byVendor[r.vendor] || { count: 0, value: 0, maxDays: 0 });\n  v.count += 1;\n  v.value += r.open_value;\n  v.maxDays = Math.max(v.maxDays, r.days_late);\n}\nconst total = items.reduce((sum, r) => sum + r.open_value, 0);\nconst lines = Object.entries(byVendor)\n  .sort((a, b) => b[1].value - a[1].value)\n  .map(([vendor, v]) => `- ${vendor}: ${v.count} PO(s), open value ${v.value.toFixed(2)} EUR, up to ${v.maxDays} days late`);\nconst message =\n  `Overdue purchase orders: ${items.length}\\n` +\n  `Total open value: ${total.toFixed(2)} EUR\\n\\n` +\n  `By vendor:\\n${lines.join(\"\\n\")}\\n\\n` +\n  `Most late: PO ${items[0].po_number} (${items[0].days_late} days, ${items[0].vendor}).`;\nreturn [{ json: { overdue_count: items.length, total_open_value: Math.round(total * 100) / 100, subject: `Overdue PO alert: ${items.length} orders`, message } }];"
+      },
+      "id": "dc794641-c244-44c9-acbe-99aac994c459",
+      "name": "Build alert message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        784,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Overdue PO alert (read-only demo)\n1. Click **Execute workflow**.\n2. Open each node to see its output.\n3. Optional: add a Gmail / Send Email / Slack node after **Build alert message** and use `{{ $json.subject }}` and `{{ $json.message }}`.\n4. Optional: enable the Schedule Trigger and activate the workflow.\n\nAll data is fictional.",
+        "height": 200,
+        "width": 620
+      },
+      "id": "95669dad-3fe2-4287-b825-68e1af98cd98",
+      "name": "Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        160,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "d7cb30f8-f994-41dc-a450-481e38156557",
+              "leftValue": "={{ $json.overdue_count }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1008,
+        240
+      ],
+      "id": "3f6389fb-9fd6-463c-9b1c-a2d3f92a204d",
+      "name": "If"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Load sample POs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger (weekdays 07:00)": {
+      "main": [
+        [
+          {
+            "node": "Load sample POs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load sample POs": {
+      "main": [
+        [
+          {
+            "node": "Find overdue POs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find overdue POs": {
+      "main": [
+        [
+          {
+            "node": "Build alert message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build alert message": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "ac46b693-5b06-4126-997e-ddab2a707a49",
+  "meta": {
+    "instanceId": "4a539901c3c26c4b57e27774794b3d152e66c4eea0158ea91b7d90b1e36d6324"
+  },
+  "nodeGroups": [],
+  "id": "3tKMzJwwgx9Jxm9b",
+  "tags": []
+}
